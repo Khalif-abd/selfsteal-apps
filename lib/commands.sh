@@ -287,7 +287,7 @@ cert_cmd() {
       _set_cert_source "$d" manual
       apply_config
       ;;
-    *) die "cert: list | peer <домен> [IPv4|check|off] | issue <домен> | reissue <домен> | wildcard <зона|поддомен> [--cloudflare | --manual-dns | --dns-alias ИМЯ] | wildcard remove <зона> | export [что] [файл] | import <архив|папка|crt key> | renew";;
+    *) die "cert: list | peer <домен> [IPv4...|check|off] | issue <домен> | reissue <домен> | wildcard <зона|поддомен> [--cloudflare | --manual-dns | --dns-alias ИМЯ] | wildcard remove <зона> | export [что] [файл] | import <архив|папка|crt key> | renew";;
   esac
 }
 
@@ -426,7 +426,7 @@ ${C_BOLD}Приложения${C_RESET}
 ${C_BOLD}Сертификаты${C_RESET}
   cert list                                  все сертификаты и какие домены их используют
   cert issue <домен> | reissue <домен>       отдельный сертификат (http-01) / перевыпуск
-  cert peer <домен> [IPv4 | check | off]     вторая нода для HTTP-01 (указать на обеих)
+  cert peer <домен> [IPv4... | check | off]  все доверенные IPv4 для HTTP-01 (свой исключается)
   cert wildcard <зона или поддомен> [--cloudflare | --manual-dns | --dns-alias ИМЯ] [--force]
                      *.зона + зона. По умолчанию сохранённый способ или Cloudflare.
                      --manual-dns   добавить TXT вручную, без автопродления

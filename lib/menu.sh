@@ -59,7 +59,7 @@ _menu_certs() {
     _menu_item 5 📥 "Импорт — архив/папка/файлы с другой ноды"
     _menu_item 6 ⏳ "Продлить автоматические сертификаты по сроку"
     _menu_item 7 ❌ "Удалить wildcard"
-    _menu_item 8 🔗 "Вторая нода для HTTP-01 (один домен, два IP)"
+    _menu_item 8 🔗 "Соседние ноды HTTP-01 (один домен, несколько IP)"
     _menu_item 0 🔙 "Назад"
     local c; _menu_prompt c || return 0
     case "$c" in

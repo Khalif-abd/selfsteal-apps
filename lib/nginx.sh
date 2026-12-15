@@ -268,22 +268,24 @@ site_locations() {
 # One file per domain: an HTTP block (ACME + redirect to the main site) and a TLS block
 # for every site (public port) of the domain on that port's listener.
 render_site() {
-  local d="$1" out main_port cn sid sites
+  local d="$1" out main_port cn sid sites peers
   sites="$(sites_of "$d")"
   [[ -n "$sites" ]] || return 1
+  peers="$(_peer_ips "$d")" || die "Некорректная настройка HTTP-01 для $d."
   out="$NGINX_SITES/$d.conf"
   main_port="$(site_port "$(domain_main_site "$d")")"
   cn="$(domain_cert_name "$d")"
 
   {
     printf '# Managed by selfsteal-apps — domain %s, ports: %s\n' "$d" "$(cut -d@ -f2 <<<"$sites" | paste -sd' ' -)"
+    _http_challenge_upstream "$d" "$peers"
     cat <<EOF
 server {
     listen 80;
     server_name ${d};
     set \$ssa_port 80;
 
-$(_http_challenge_location "$d")
+$(_http_challenge_location "$d" "$peers")
 
     location / {
         return 301 $(public_url "\$host" "$main_port")\$request_uri;

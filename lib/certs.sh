@@ -181,24 +181,26 @@ ensure_acme() {
   log "acme.sh установлен, автопродление — через cron (ежедневно)."
 }
 
-_acme_selfcheck() {
-  local d="$1" token body peer
+_acme_selfcheck() (
+  local d="$1" token body peers ip failed=0
+  peers="$(_peer_ips "$d")" || return 1
   token="ssa-check-$RANDOM$RANDOM"
-  printf '%s' "$token" > "$ACME_WEBROOT/.well-known/acme-challenge/$token"
-  chmod 644 "$ACME_WEBROOT/.well-known/acme-challenge/$token"
-  body="$(curl --noproxy '*' -fsS --max-time 5 --resolve "$d:80:127.0.0.1" "http://$d/.well-known/acme-challenge/$token" 2>/dev/null || true)"
-  peer="$(_peer_ip "$d")" || peer=""
-  if [[ "$body" == "$token" && -n "$peer" ]]; then
-    body="$(curl --noproxy '*' -fsS --max-time 10 --resolve "$d:80:$peer" "http://$d/.well-known/acme-challenge/$token" 2>/dev/null || true)"
+  local file="$ACME_WEBROOT/.well-known/acme-challenge/$token"
+  printf '%s' "$token" > "$file" || return 1
+  trap 'rm -f "$file"' EXIT
+  chmod 644 "$file" || return 1
+  while read -r ip; do
+    [[ -n "$ip" ]] || continue
+    body="$(curl --noproxy '*' -fsS --max-time 10 --resolve "$d:80:$ip" "http://$d/.well-known/acme-challenge/$token" 2>/dev/null || true)"
     if [[ "$body" != "$token" ]]; then
-      err "$peer не вернул проверочный файл с этой ноды. Проверьте TCP/80 и настройку cert peer на обеих нодах."
+      err "$ip не вернул проверочный файл с этой ноды. Проверьте TCP/80 и список cert peer для $d на этом адресе."
+      failed=1
     fi
-  fi
-  rm -f "$ACME_WEBROOT/.well-known/acme-challenge/$token"
-  [[ "$body" == "$token" ]]
-}
+  done < <(printf '127.0.0.1\n%s\n' "$peers")
+  (( ! failed ))
+)
 
-# OK when an A record points to any IPv4 of this server (main or additional).
+# 1: DNS mismatch (operator can confirm). 2: incomplete peer setup (do not order).
 check_dns() {
   local d="$1" ips ip
   [[ -n "$PUBLIC_IP" ]] || PUBLIC_IP="$(detect_public_ip || true)"
@@ -207,18 +209,23 @@ check_dns() {
     warn "$d не резолвится (нет A-записи)."
     return 1
   fi
-  local other peer
+  local other peers missing=()
   ip=""
   while read -r other; do
     if is_server_ip "$other"; then ip="$other"; break; fi
   done <<<"$ips"
   if [[ -n "$ip" ]]; then
-    peer="$(_peer_ip "$d" || true)"
+    peers="$(_peer_ips "$d")" || { err "Проверьте адреса HTTP-01 для $d."; return 2; }
     while read -r other; do
-      [[ "$other" == "$ip" || "$other" == "$peer" ]] && continue
       is_server_ip "$other" && continue
-      warn "$d также указывает на $other. Для двух нод настройте на каждой: selfsteal-apps cert peer $d <IPv4 другой ноды>"
+      grep -Fxq -- "$other" <<<"$peers" || missing+=("$other")
     done <<<"$ips"
+    if (( ${#missing[@]} )); then
+      warn "$d: отсутствуют в списке соседей HTTP-01: ${missing[*]}."
+      warn "Если все адреса ваши, выполните на каждой ноде: selfsteal-apps cert peer $d ${ips//$'\n'/ }"
+      warn "Затем на каждой ноде: selfsteal-apps cert peer $d check"
+      return 2
+    fi
     log "DNS: $d -> $ip$([[ "$ip" != "$PUBLIC_IP" ]] && echo " (дополнительный IP сервера)")"
     return 0
   fi
@@ -265,7 +272,12 @@ issue_cert() {
   ensure_acme
   container_running || die "nginx не запущен — сначала 'selfsteal-apps install'."
 
-  if [[ "${SSA_SKIP_DNS_CHECK:-0}" != "1" ]] && ! check_dns "$d"; then
+  local dns_rc=0
+  if [[ "${SSA_SKIP_DNS_CHECK:-0}" != "1" ]]; then check_dns "$d" || dns_rc=$?; fi
+  if (( dns_rc == 2 )); then
+    err "Заявка не отправлена: не все ноды настроены для HTTP-01."
+    return 1
+  elif (( dns_rc != 0 )); then
     # never auto-confirm this one: a pointless attempt just burns Let's Encrypt rate limits
     if ! is_interactive || ! confirm "DNS не совпадает. Всё равно пытаться выпустить сертификат?" n; then
       return 1
