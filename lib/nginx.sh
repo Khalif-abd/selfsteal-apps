@@ -283,11 +283,7 @@ server {
     server_name ${d};
     set \$ssa_port 80;
 
-    location ^~ /.well-known/acme-challenge/ {
-        root /var/www/acme;
-        default_type text/plain;
-        try_files \$uri =404;
-    }
+$(_http_challenge_location "$d")
 
     location / {
         return 301 $(public_url "\$host" "$main_port")\$request_uri;

@@ -83,7 +83,13 @@ choose() {
 pause() { is_interactive && read -r -p "$(printf '%sEnter — продолжить...%s' "$C_DIM" "$C_RESET")" _ || true; }
 
 valid_port()   { [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= 65535 )); }
-valid_ipv4()   { [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; }
+valid_ipv4() {
+  local octet
+  [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+  for octet in ${1//./ }; do
+    [[ "$octet" != 0?* ]] && (( 10#$octet <= 255 )) || return 1
+  done
+}
 # Strict FQDN check: also protects generated configs/filenames from injection.
 valid_domain() {
   [[ "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] && (( ${#1} <= 253 ))

@@ -53,12 +53,12 @@ domain_obtain_cert() {
       [[ -f "$(_cf_file "$zone")" ]] && def=2
       choose c "Сертификат для $d" "$def" \
         "Отдельный на $d (http-01, нужен открытый TCP/80)" \
-        "Wildcard *.$zone через Cloudflare (покроет все поддомены)" \
+        "Wildcard *.$zone — Cloudflare, ручной TXT или DNS Alias" \
         "Импортировать готовый (архив/файлы с другой ноды)" \
         "Пока без сертификата"
       case "$c" in
         Отдельный*) mode=http;;
-        Wildcard*)  mode=wildcard;;
+        Wildcard*)  mode=wildcard_menu;;
         Импорт*)    mode=import;;
         *)          mode=none;;
       esac
@@ -69,6 +69,8 @@ domain_obtain_cert() {
   case "$mode" in
     none) warn "Сертификата нет — TLS для $d не активен." ;;
     http) issue_cert "$d" || warn "TLS для $d пока не активен. Повторите: selfsteal-apps cert issue $d" ;;
+    wildcard_menu)
+      ( wildcard_menu "$zone" ) || warn "Wildcard не выпущен. Повторите в разделе «Сертификаты»." ;;
     wildcard)
       local a=("$zone"); [[ -n "$token" ]] && a+=(--cf-token "$token"); [[ -n "$zid" ]] && a+=(--cf-zone-id "$zid")
       ( wildcard_issue "${a[@]}" ) || warn "Wildcard не выпущен. Повторите: selfsteal-apps cert wildcard $zone"
@@ -208,7 +210,7 @@ domain_remove() {
   rm -f "$(site_file "$sid")"
   apply_config
   # only after nginx no longer references it: a reload must never see a config pointing to deleted files
-  (( last )) && remove_cert "$d"
+  if (( last )); then remove_cert "$d"; rm -f "$PEER_DIR/$d"; fi
   log "Удалён $(site_label "$sid"). Не забудьте убрать $d из serverNames inbound на порту $(site_port "$sid") в Remnawave."
 }
 

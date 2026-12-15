@@ -52,23 +52,25 @@ _menu_certs() {
     _menu_header
     cert_list
     echo
-    _menu_item 1 🌟 "Wildcard через Cloudflare (*.зона + зона)"
+    _menu_item 1 🌟 "Wildcard — Cloudflare, ручной TXT или DNS Alias"
     _menu_item 2 📄 "Отдельный сертификат для домена (http-01)"
     _menu_item 3 🔁 "Перевыпустить принудительно"
     _menu_item 4 📤 "Экспорт — для переноса на другую ноду"
     _menu_item 5 📥 "Импорт — архив/папка/файлы с другой ноды"
-    _menu_item 6 ⏳ "Продлить все, у которых подходит срок"
+    _menu_item 6 ⏳ "Продлить автоматические сертификаты по сроку"
     _menu_item 7 ❌ "Удалить wildcard"
+    _menu_item 8 🔗 "Вторая нода для HTTP-01 (один домен, два IP)"
     _menu_item 0 🔙 "Назад"
     local c; _menu_prompt c || return 0
     case "$c" in
-      1) _menu_run cert_cmd wildcard ;;
+      1) _menu_run wildcard_menu ;;
       2) _menu_run cert_cmd issue ;;
       3) _menu_run cert_cmd reissue ;;
       4) _menu_run cert_cmd export ;;
       5) _menu_run cert_cmd import ;;
       6) _menu_run cert_cmd renew ;;
       7) _menu_run cert_cmd wildcard remove ;;
+      8) _menu_run cert_cmd peer ;;
       0|"") return 0 ;;
     esac
   done

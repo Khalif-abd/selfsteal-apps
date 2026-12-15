@@ -257,15 +257,18 @@ sudo selfsteal-apps adopt
 
 ## Сертификаты
 
-Два способа получить сертификат, плюс перенос готового:
-
-| | Отдельный на домен | Wildcard через Cloudflare |
+| Способ | Команда после `selfsteal-apps` | Продление на ноде выпуска |
 |---|---|---|
-| Команда | `cert issue meet.example.com` | `cert wildcard example.com` (можно указать и поддомен — зона определится сама) |
-| Покрывает | один хост | `*.example.com` + `example.com` (поддомены 1-го уровня) |
-| Проверка | http-01, **нужен открытый TCP/80** | dns-01 через API Cloudflare, порт 80 не нужен |
-| CT-логи (crt.sh) | виден каждый поддомен | виден только `*.example.com` |
-| Продление | автоматически (acme.sh, cron) | автоматически, тоже через Cloudflare |
+| Один хост, HTTP-01 | `cert issue meet.example.com` | Автоматическое, нужен открытый TCP/80 |
+| Wildcard, Cloudflare | `cert wildcard example.com --cloudflare` | Автоматическое с токеном зоны |
+| Wildcard, ручной TXT | `cert wildcard example.com --manual-dns` | Вручную, DNS у любого провайдера |
+| Wildcard, DNS Alias | `cert wildcard example.com --dns-alias site1.validation.net` | Автоматическое с токеном технической зоны Cloudflare |
+
+Все три варианта wildcard выпускают один сертификат на `*.example.com` и `example.com`.
+Он покрывает поддомены первого уровня. Порт 80 для DNS-01 не нужен.
+В меню «Сертификаты → Wildcard» выберите способ проверки. Команда `cert wildcard example.com`
+использует сохранённый способ, для новой зоны по умолчанию — Cloudflare.
+`cert reissue meet.example.com` перевыпускает используемый доменом сертификат тем же способом.
 
 - **Домен сам находит wildcard.** При `domain add` если в хранилище есть wildcard его зоны — он используется,
   ничего не выпускается. Если нет — в меню выбор: отдельный / wildcard / импорт / без сертификата.
@@ -276,11 +279,73 @@ sudo selfsteal-apps adopt
 - Let's Encrypt выдаёт один и тот же набор имён не больше **5 раз в неделю** — не выпускайте один wildcard
   на многих нодах, выпустите на одной и перенесите.
 
+### Один домен, две ноды с разными IPv4
+
+Для двух A-записей на одно имя можно оставить обычный HTTP-01. Каждая нода получает свой
+сертификат, хранит свой ключ и самостоятельно продлевает его через cron. Даты выпуска могут отличаться.
+Обе ноды должны принимать запросы на TCP/80 из интернета и друг от друга.
+
+1. Установите эту версию на обе ноды. Где домен ещё не добавлен, выполните
+   `sudo selfsteal-apps domain add meet.example.com --no-cert`. Существующие сайты оставьте как есть.
+2. Укажите адреса друг друга в «Сертификаты → Вторая нода для HTTP-01» или командами ниже.
+   В примере A — `192.0.2.10`, B — `192.0.2.20`. Подставьте реальные адреса.
+
+```bash
+# На A
+sudo selfsteal-apps cert peer meet.example.com 192.0.2.20
+
+# На B
+sudo selfsteal-apps cert peer meet.example.com 192.0.2.10
+
+# После взаимной настройки на обеих
+sudo selfsteal-apps cert peer meet.example.com check
+
+# На каждой ноде, где пока нет сертификата
+sudo selfsteal-apps cert issue meet.example.com
+```
+
+При проверке nginx сначала ищет файл `/.well-known/acme-challenge/<токен>` локально.
+Если его нет, запрашивает файл у второй ноды один раз. Остальные URL и TLS обслуживаются как обычно.
+`check` проверяет прохождение временного файла через соседнюю ноду без заявки в Let's Encrypt.
+Действующий сертификат заново выпускать не нужно. При смене IP обновите адрес на соседней ноде.
+Для отключения выполните `cert peer meet.example.com off` на каждой ноде.
+
+Указывайте только доверенный адрес. Вторая нода сможет подтверждать владение этим именем.
+Убедитесь, что все опубликованные адреса обслуживают HTTP-01. Дополнительные A или AAAA,
+ведущие на другие серверы, могут сорвать проверку. Для большего числа нод проще использовать DNS-01.
+
+### Ручной TXT
+
+Запустите `sudo selfsteal-apps cert wildcard example.com --manual-dns` в терминале.
+Добавьте все показанные TXT для `_acme-challenge.example.com` одновременно, не заменяя первое
+значение вторым. Если панель сама дописывает зону, укажите имя `_acme-challenge`.
+Нажмите Enter для повторной проверки DNS или q для отмены. После успешной проверки удалите добавленные TXT.
+
+Токен не нужен. Следите за сроком через `cert list` и перед истечением повторите команду с новыми TXT.
+`cert renew` и cron пропускают такие сертификаты. Для проверки TXT и CNAME нужен `dig`,
+скрипт попытается установить его автоматически.
+
+### DNS Alias с автоматическим продлением
+
+Основная зона может быть у любого провайдера. В отдельной зоне Cloudflare, например `validation.net`,
+выберите уникальное имя для каждой основной зоны. Для `example.com` один раз добавьте запись у её провайдера.
+
+```dns
+_acme-challenge.example.com. IN CNAME _acme-challenge.site1.validation.net.
+```
+
+По тому же имени не должно оставаться TXT. В Cloudflare отключите проксирование (DNS only).
+Запустите `sudo selfsteal-apps cert wildcard example.com --dns-alias site1.validation.net`.
+Скрипт проверит CNAME и запросит токен с доступом к DNS **только технической зоны**.
+Храните CNAME на протяжении всего срока использования схемы. При продлении acme.sh создаёт
+и удаляет временные TXT в технической зоне. Доступ к ней позволяет выпускать сертификаты для
+делегированных имён. При отключении делегирования удалите CNAME у основного провайдера.
+
 ### Перенос на другую ноду (вручную)
 
 ```bash
 # на ноде, где сертификат выпущен
-sudo selfsteal-apps cert export example.com          # -> /root/selfsteal-cert-star.example.com-<дата>.tar.gz
+sudo selfsteal-apps cert export star.example.com     # -> /root/selfsteal-cert-star.example.com-<дата>.tar.gz
 scp /root/selfsteal-cert-star.example.com-*.tar.gz root@node2:/root/
 
 # на другой ноде
@@ -307,7 +372,9 @@ sudo selfsteal-apps cert import /root/selfsteal-cert-star.example.com-<дата>
 | `/opt/selfsteal-apps/apps/<имя>/` | данные приложений |
 | `/opt/selfsteal-apps/nginx/` | docker-compose, nginx.conf, `conf.d/sites/<домен>.conf` (все порты домена) — пересоздаются при каждом изменении, руками не править |
 | `/opt/selfsteal-apps/nginx/ssl/` | сертификаты: `<домен>/` и `star.<зона>/` (wildcard) |
-| `/etc/selfsteal-apps/cloudflare/` | токены Cloudflare по зонам |
+| `/etc/selfsteal-apps/cloudflare/` | токены Cloudflare по зонам, в `aliases/` — общие для технических зон |
+| `/etc/selfsteal-apps/wildcards/` | локальный способ выпуска wildcard, не входит в экспорт |
+| `/etc/selfsteal-apps/http-peers/` | IPv4 второй ноды для каждого домена |
 | `/var/log/selfsteal-apps.log` | журнал действий скрипта |
 
 Логи nginx — в `docker logs selfsteal-nginx` (с ротацией 3×10 МБ), реальный IP клиента берётся из proxy_protocol.

@@ -250,6 +250,7 @@ cert_cmd() {
   is_installed || die "Не установлено."
   case "$sub" in
     status|list|ls|"") cert_list ;;
+    peer) http_peer_cmd "$@" ;;
     issue|reissue)
       local d="${1:-}"
       [[ -n "$d" ]] || { pick_domain d || return 0; }
@@ -257,7 +258,7 @@ cert_cmd() {
       local n; n="$(domain_cert_name "$d")"
       if is_wildcard_name "$n" && store_has "$n"; then
         [[ "$sub" == issue ]] && { log "$d уже покрыт wildcard *.${n#star.}"; return 0; }
-        store_renewed_here "$n" || die "Wildcard *.${n#star.} импортирован — перевыпускайте его там, где он выпущен, или: cert wildcard ${n#star.}"
+        [[ "$(_wildcard_method "${n#star.}")" == manual ]] || store_renewed_here "$n" || die "Wildcard *.${n#star.} импортирован — перевыпускайте его там, где он выпущен, или: cert wildcard ${n#star.}"
         wildcard_issue "${n#star.}" --force
         return
       fi
@@ -286,7 +287,7 @@ cert_cmd() {
       _set_cert_source "$d" manual
       apply_config
       ;;
-    *) die "cert: list | issue <домен> | reissue <домен> | wildcard <зона|поддомен> [--cf-token T --cf-zone-id ID] | wildcard remove <зона> | export [что] [файл] | import <архив|папка|crt key> | renew";;
+    *) die "cert: list | peer <домен> [IPv4|check|off] | issue <домен> | reissue <домен> | wildcard <зона|поддомен> [--cloudflare | --manual-dns | --dns-alias ИМЯ] | wildcard remove <зона> | export [что] [файл] | import <архив|папка|crt key> | renew";;
   esac
 }
 
@@ -425,13 +426,17 @@ ${C_BOLD}Приложения${C_RESET}
 ${C_BOLD}Сертификаты${C_RESET}
   cert list                                  все сертификаты и какие домены их используют
   cert issue <домен> | reissue <домен>       отдельный сертификат (http-01) / перевыпуск
-  cert wildcard <зона или поддомен> [--cf-token T] [--cf-zone-id ID]
-                                             *.зона + зона через Cloudflare DNS-01, автопродление
+  cert peer <домен> [IPv4 | check | off]     вторая нода для HTTP-01 (указать на обеих)
+  cert wildcard <зона или поддомен> [--cloudflare | --manual-dns | --dns-alias ИМЯ] [--force]
+                     *.зона + зона. По умолчанию сохранённый способ или Cloudflare.
+                     --manual-dns   добавить TXT вручную, без автопродления
+                     --dns-alias site1.validation.net   CNAME на техническую зону Cloudflare
+                     Для Cloudflare и DNS Alias: [--cf-token T] [--cf-zone-id ID]
   cert wildcard remove <зона>
   cert export [домен|зона] [файл.tar.gz]     выгрузить для переноса на другую ноду
   cert import <архив.tar.gz | папка | fullchain.pem privkey.pem>
                                              имена определяются из сертификата сами
-  cert renew                                 продлить всё, у чего подходит срок
+  cert renew                                 продлить автоматические сертификаты по сроку
 
 ${C_BOLD}Сервис${C_RESET}
   status | down | xray | version | uninstall

@@ -11,7 +11,7 @@
 #
 # Issuance: acme.sh in its own home ($ACME_HOME), never touching ~/.acme.sh.
 #   single host -> http-01 via our nginx on :80
-#   wildcard    -> dns-01 via Cloudflare API (token scoped to the zone)
+#   wildcard    -> dns-01 (see wildcard.sh)
 
 ACME_BIN="$ACME_HOME/acme.sh"
 ACME_SERVER="${ACME_SERVER:-letsencrypt}"
@@ -116,6 +116,14 @@ store_summary() {
   days="$(_store_days_left "$n" || echo '?')"
   [[ "$days" =~ ^-?[0-9]+$ ]] && { (( days < 14 )) && color="$C_YELLOW"; (( days < 0 )) && color="$C_RED"; }
   store_renewed_here "$n" && how="автопродление" || how="${C_YELLOW}без автопродления${C_RESET}"
+  if is_wildcard_name "$n"; then
+    local method; method="$(_wildcard_method "${n#star.}")"
+    case "$method" in
+      manual) how="ручной TXT, $how" ;;
+      cloudflare) ;;
+      *) how="DNS Alias → $method, $how" ;;
+    esac
+  fi
   printf '%s%s дн.%s (до %s, %s, %s)' "$color" "$days" "$C_RESET" \
     "$(date -d "$end" +%F 2>/dev/null || echo "$end")" "$(_store_issuer "$n")" "$how"
 }
@@ -174,11 +182,18 @@ ensure_acme() {
 }
 
 _acme_selfcheck() {
-  local d="$1" token body
+  local d="$1" token body peer
   token="ssa-check-$RANDOM$RANDOM"
   printf '%s' "$token" > "$ACME_WEBROOT/.well-known/acme-challenge/$token"
   chmod 644 "$ACME_WEBROOT/.well-known/acme-challenge/$token"
-  body="$(curl -fsS --max-time 5 --resolve "$d:80:127.0.0.1" "http://$d/.well-known/acme-challenge/$token" 2>/dev/null || true)"
+  body="$(curl --noproxy '*' -fsS --max-time 5 --resolve "$d:80:127.0.0.1" "http://$d/.well-known/acme-challenge/$token" 2>/dev/null || true)"
+  peer="$(_peer_ip "$d")" || peer=""
+  if [[ "$body" == "$token" && -n "$peer" ]]; then
+    body="$(curl --noproxy '*' -fsS --max-time 10 --resolve "$d:80:$peer" "http://$d/.well-known/acme-challenge/$token" 2>/dev/null || true)"
+    if [[ "$body" != "$token" ]]; then
+      err "$peer не вернул проверочный файл с этой ноды. Проверьте TCP/80 и настройку cert peer на обеих нодах."
+    fi
+  fi
   rm -f "$ACME_WEBROOT/.well-known/acme-challenge/$token"
   [[ "$body" == "$token" ]]
 }
@@ -192,7 +207,18 @@ check_dns() {
     warn "$d не резолвится (нет A-записи)."
     return 1
   fi
-  if ip="$(domain_server_ip "$d")"; then
+  local other peer
+  ip=""
+  while read -r other; do
+    if is_server_ip "$other"; then ip="$other"; break; fi
+  done <<<"$ips"
+  if [[ -n "$ip" ]]; then
+    peer="$(_peer_ip "$d" || true)"
+    while read -r other; do
+      [[ "$other" == "$ip" || "$other" == "$peer" ]] && continue
+      is_server_ip "$other" && continue
+      warn "$d также указывает на $other. Для двух нод настройте на каждой: selfsteal-apps cert peer $d <IPv4 другой ноды>"
+    done <<<"$ips"
     log "DNS: $d -> $ip$([[ "$ip" != "$PUBLIC_IP" ]] && echo " (дополнительный IP сервера)")"
     return 0
   fi
@@ -246,12 +272,12 @@ issue_cert() {
     fi
   fi
   if ! _acme_selfcheck "$d"; then
-    err "nginx не отдаёт /.well-known/acme-challenge/ для $d на :80 локально."
+    err "Не прошла проверка /.well-known/acme-challenge/ для $d на :80."
     return 1
   fi
 
   info "Выпускаю сертификат для $d (Let's Encrypt, http-01)..."
-  local args=(--issue -d "$d" -w "$ACME_WEBROOT" --server "$ACME_SERVER" --keylength ec-256)
+  local args=(--issue -d "$d" -w "$ACME_WEBROOT" --server "$ACME_SERVER" --keylength ec-384)
   [[ "$force" == "force" ]] && args+=(--force)
   out="$(acme "${args[@]}" 2>&1)" || rc=$?
   # rc 2 = cert still valid, nothing to do
@@ -284,8 +310,8 @@ _cf_lookup_zone_id() {  # TOKEN ZONE -> id (needs Zone:Read; may fail with a DNS
 
 # Loads/asks Cloudflare credentials for ZONE into CF_TOKEN / CF_ZONE_ID.
 cf_credentials() {
-  local zone="$1" token_arg="${2:-}" zid_arg="${3:-}" f
-  f="$(_cf_file "$zone")"
+  local zone="$1" token_arg="${2:-}" zid_arg="${3:-}" dir="${4:-$CF_DIR}"
+  local f="$dir/$zone.env"
   CF_TOKEN=""; CF_ZONE_ID=""
   # shellcheck disable=SC1090
   [[ -f "$f" ]] && source "$f"
@@ -310,7 +336,7 @@ cf_credentials() {
   fi
   [[ "$CF_ZONE_ID" =~ ^[0-9a-f]{32}$ ]] || die "Zone ID должен быть 32 hex-символа."
 
-  install -d -m 700 "$CF_DIR"
+  install -d -m 700 "$dir" || die "Не удалось создать $dir."
   _write_env "$f" CF_TOKEN CF_ZONE_ID
 }
 
@@ -328,49 +354,6 @@ pick_zone() {
   printf -v "$__pz_var" '%s' "$__pz_zone"
 }
 
-# wildcard_issue <zone|subdomain> [--cf-token T] [--cf-zone-id ID] [--force]
-wildcard_issue() {
-  local input="" token="" zid="" force=0
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --cf-token) token="${2:-}"; shift 2;;
-      --cf-zone-id) zid="${2:-}"; shift 2;;
-      --force) force=1; shift;;
-      -*) die "Неизвестная опция: $1";;
-      *) input="$1"; shift;;
-    esac
-  done
-  [[ -n "$input" ]] || ask input "Домен или поддомен зоны (например work-mesh.org)"
-  local zone; pick_zone zone "$input"
-  local name; name="$(wildcard_name "$zone")"
-
-  if store_has "$name" && ! store_renewed_here "$name" && (( ! force )); then
-    warn "Wildcard для $zone уже есть (импортирован): $(store_summary "$name")"
-    confirm "Выпустить новый здесь (с автопродлением через Cloudflare)?" n || return 0
-  fi
-
-  cf_credentials "$zone" "$token" "$zid"
-  ensure_acme
-
-  info "Выпускаю wildcard *.$zone + $zone (Let's Encrypt, dns-01 через Cloudflare)..."
-  local args=(--issue --dns "${SSA_DNS_HOOK:-dns_cf}" -d "*.$zone" -d "$zone" --server "$ACME_SERVER" --keylength ec-256)
-  (( force )) && args+=(--force)
-  # testing hook (e.g. "--dnssleep 2" against a local ACME test server)
-  # shellcheck disable=SC2206
-  [[ -n "${SSA_ACME_EXTRA:-}" ]] && args+=(${SSA_ACME_EXTRA})
-  local out rc=0
-  out="$(CF_Token="$CF_TOKEN" CF_Zone_ID="$CF_ZONE_ID" acme "${args[@]}" 2>&1)" || rc=$?
-  if (( rc != 0 && rc != 2 )); then
-    err "acme.sh не смог выпустить wildcard для $zone:"
-    printf '%s\n' "$out" | tail -n 15 >&2
-    warn "Проверьте права токена (Zone → DNS → Edit на $zone) и Zone ID."
-    return 1
-  fi
-  _acme_install_cert "*.$zone" "$name" || { err "Не удалось установить сертификат в $(store_dir "$name")."; return 1; }
-  log "Wildcard *.$zone готов: $(store_summary "$name")"
-  _adopt_wildcard_for_zone "$zone"
-}
-
 # Switch domains of ZONE to the wildcard (asks for domains that have their own cert).
 _adopt_wildcard_for_zone() {
   local zone="$1" name d n changed=0
@@ -386,7 +369,7 @@ _adopt_wildcard_for_zone() {
       changed=1
     fi
   done
-  apply_config
+  apply_config || return 1
   (( changed )) && log "Домены зоны $zone используют wildcard."
   return 0
 }
@@ -402,6 +385,7 @@ wildcard_remove() {
   [[ -n "$input" ]] || ask input "Зона wildcard"
   zone="$(registrable_zone "$(lower "${input#\*.}")")"
   [[ "$input" == star.* ]] && zone="${input#star.}"
+  valid_domain "$zone" || die "Некорректная зона: $zone"
   name="$(wildcard_name "$zone")"
   store_has "$name" || die "Wildcard для $zone не найден."
   local users=() d
@@ -412,7 +396,8 @@ wildcard_remove() {
     acme --remove -d "*.$zone" --ecc >/dev/null 2>&1 || true
     rm -rf "${ACME_HOME:?}/data/*.${zone}_ecc"
   fi
-  rm -rf "$(store_dir "$name")" "$(_cf_file "$zone")"
+  rm -rf "$(store_dir "$name")"
+  rm -f "$(_cf_file "$zone")" "$WILDCARD_DIR/$zone"
   for d in "${users[@]}"; do _set_cert_source "$d" acme; done
   apply_config
   log "Wildcard *.$zone удалён."
@@ -503,6 +488,9 @@ cert_import() {
   install -m 644 "$crt" "$(cert_path "$name")"
   install -m 600 "$key" "$(cert_key_path "$name")"
   [[ -n "$tmp" ]] && rm -rf "$tmp"
+  if [[ -n "$wild" ]] && ! store_renewed_here "$name"; then
+    rm -f "$WILDCARD_DIR/${name#star.}"
+  fi
   log "Импортирован: $name — $(tr '\n' ' ' <<<"$sans")"
   info "$(store_summary "$name")"
 
@@ -546,6 +534,12 @@ remove_cert() {
 renew_all() {
   ensure_acme
   info "Продлеваю сертификаты, срок которых подходит..."
+  local n
+  for n in $(store_names); do
+    if is_wildcard_name "$n" && [[ "$(_wildcard_method "${n#star.}")" == manual ]]; then
+      warn "*.${n#star.}: ручной TXT. Для продления: selfsteal-apps cert wildcard ${n#star.} --manual-dns"
+    fi
+  done
   acme --cron || warn "acme.sh --cron завершился с ошибкой."
 }
 
